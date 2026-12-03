@@ -96,13 +96,13 @@ Then add the same environment variables under **Environment**.
 
 ```bash
 curl https://<your-service>.onrender.com/healthz
-# {"status":"ok","server":"youtube-uploader","version":"1.2.0","auth_required":true,"mcp_path":"/mcp"}
+# {"status":"ok","server":"youtube-uploader","version":"1.3.0","auth_required":true,"mcp_path":"/mcp"}
 ```
 
 Then read the **Logs** tab. On boot you should see:
 
 ```
-yt-mcp 1.2.0 | transport=http | token=/data/token.json | render
+yt-mcp 1.3.0 | transport=http | token=/data/token.json | render
 yt-mcp configuration looks complete.
 yt-mcp listening on http://0.0.0.0:10000/mcp
 public endpoint: https://<your-service>.onrender.com/mcp
@@ -163,6 +163,7 @@ The Render **Logs** tab now names the cause. Read the last line that starts with
 | `POST /mcp -> 401 (auth=bearer)` | Key sent, but it does not match | The value in Render and the value in the connector differ, or the redeploy has not finished |
 | `POST /mcp -> 404 (wrong path)` | URL path is something else entirely | Use `https://<svc>.onrender.com/mcp` |
 | `-> ok (auth=x-api-key)` then a client error | Auth fine, problem is elsewhere | Check the next lines for a 500 |
+| `421 Invalid Host header` | You are on v1.2.0 or older: the MCP SDK only allows `localhost` as a Host header | Update to v1.3.0, which disables that check for public deployments |
 
 Nothing in the log at all when you press Refresh means the request never left the
 client: wrong URL, or the free instance is asleep (hit `/healthz` first, wait
@@ -182,6 +183,18 @@ X-Auth-Token: <token>
 
 Query-string keys (`?api_key=`) are deliberately **not** accepted: they leak into
 logs and browser history.
+
+**Host-header allow-list (optional).** v1.3.0 turns the SDK's DNS-rebinding check
+off by default, because a public Render URL is never `localhost` and the shared
+secret already guards the endpoint. To switch the check back on with an explicit
+list, set `YT_MCP_ALLOWED_HOSTS` to comma-separated hosts:
+
+```bash
+YT_MCP_ALLOWED_HOSTS=yt-mcp.onrender.com,yt-mcp.example.com
+```
+
+Anything not on that list then gets `421`, which is the correct behaviour if you
+want to reject unexpected hostnames.
 
 **Quick isolation test.** Set `YT_MCP_BEARER_TOKEN` to an empty string, redeploy,
 and set the connector's authentication to *None*. If the tools appear, the

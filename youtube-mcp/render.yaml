@@ -50,6 +50,11 @@ services:
       - key: YT_MCP_BEARER_TOKEN
         sync: false
 
+      # Optional: only accept these Host headers (comma separated). Blank is
+      # right for Render, where the SDK's localhost-only default breaks requests.
+      # - key: YT_MCP_ALLOWED_HOSTS
+      #   value: yt-mcp.onrender.com
+
       # --- Upload defaults ---
       - key: YT_MCP_DEFAULT_PRIVACY
         value: private

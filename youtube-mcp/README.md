@@ -240,6 +240,7 @@ Secrets live in Render's **Environment** tab, never in the repo:
 | `YT_MCP_TOKEN_JSON` | the single line from `--print-env` |
 | `YT_MCP_HTTP_PATH` | `/mcp`, or a long random path for header-less clients |
 | `YT_MCP_BEARER_TOKEN` | optional shared secret (`openssl rand -hex 32`) |
+| `YT_MCP_ALLOWED_HOSTS` | optional Host allow-list; blank turns the check off |
 
 Render-specific behaviour worth knowing: the free plan **spins down after 15
 minutes idle** (~1 min to wake), the **disk is ephemeral** so the token must
@@ -249,7 +250,12 @@ automatically.
 The shared secret is accepted as `Authorization: Bearer <token>`,
 `Authorization: Api-Key <token>`, a bare `Authorization: <token>`,
 `X-API-Key: <token>` or `X-Auth-Token: <token>`, so a client's "API key" mode
-works as-is. Every request is logged as `mcp request: <METHOD> <path> -> <result>
+works as-is. The MCP SDK's DNS-rebinding guard only accepts `localhost` as a Host header,
+which is why a deployed service answers `421 Invalid Host header` unless it is
+configured — v1.3.0 turns that check off for public deployments and lets you
+restore it with `YT_MCP_ALLOWED_HOSTS`.
+
+Every request is logged as `mcp request: <METHOD> <path> -> <result>
 (auth=<scheme>)`, which tells you from Render's Logs tab whether the connector
 reached the server and how it sent the key. See
 [DEPLOY-RENDER.md](DEPLOY-RENDER.md#troubleshooting-the-connector-says-no-tools-available).
@@ -314,7 +320,7 @@ DEPLOY-RENDER.md       step-by-step Render deployment guide
 Run the tests:
 
 ```bash
-python tests/smoke.py     # 32 checks: stdio, HTTP, auth headers, path fallback, upload retry, URL download
+python tests/smoke.py     # 36 checks: stdio, HTTP, auth headers, path fallback, Host header, upload, download
 ```
 
 ## Licence

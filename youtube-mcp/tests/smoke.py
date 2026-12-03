@@ -91,11 +91,10 @@ async def test_http() -> None:
     import uvicorn
 
     from mcp.client.streamable_http import streamable_http_client
-    from yt_mcp.__main__ import HttpGuard
-    from yt_mcp.server import mcp
+    from yt_mcp.__main__ import build_http_app
 
     token = "smoke-test-token"
-    app = HttpGuard(mcp.streamable_http_app(streamable_http_path="/mcp"), token=token)
+    app = build_http_app("/mcp", token)
     config = uvicorn.Config(app, host="127.0.0.1", port=8931, log_level="warning")
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
@@ -151,6 +150,64 @@ async def test_http() -> None:
         check("wrong path -> 404 with hint",
               unknown.status_code == 404 and "/mcp" in unknown.json().get("hint", ""),
               unknown.text[:120])
+
+    # Regression: the SDK's DNS-rebinding guard rejects any Host that is not
+    # localhost, which made every deployed request fail with 421.
+    async with httpx2.AsyncClient(timeout=10) as client:
+        foreign_host = await client.post(
+            "http://127.0.0.1:8931/mcp",
+            headers={
+                "Host": "yt-mcp.onrender.com",
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "smoke", "version": "1"},
+                },
+            },
+        )
+        check("public Host header accepted (no 421)", foreign_host.status_code == 200,
+              f"{foreign_host.status_code} {foreign_host.text[:60]}")
+
+    # With an explicit allow-list, only those hosts pass.
+    strict_app = build_http_app("/mcp", "", allowed_hosts=("yt-mcp.onrender.com",))
+    strict_server = uvicorn.Server(
+        uvicorn.Config(strict_app, host="127.0.0.1", port=8933, log_level="warning")
+    )
+    strict_task = asyncio.create_task(strict_server.serve())
+    for _ in range(100):
+        if strict_server.started:
+            break
+        await asyncio.sleep(0.05)
+    async with httpx2.AsyncClient(timeout=10) as client:
+        allowed = await client.get("http://127.0.0.1:8933/healthz")
+        check("allow-list server is up", allowed.status_code == 200, str(allowed.status_code))
+        allowed_host = await client.post(
+            "http://127.0.0.1:8933/mcp",
+            headers={"Host": "yt-mcp.onrender.com", "Accept": "application/json, text/event-stream"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                  "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                             "clientInfo": {"name": "s", "version": "1"}}},
+        )
+        check("allow-listed host passes", allowed_host.status_code == 200,
+              str(allowed_host.status_code))
+        other_host = await client.post(
+            "http://127.0.0.1:8933/mcp",
+            headers={"Host": "evil.example.com", "Accept": "application/json, text/event-stream"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                  "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                             "clientInfo": {"name": "s", "version": "1"}}},
+        )
+        check("non-allow-listed host still rejected", other_host.status_code == 421,
+              str(other_host.status_code))
+    strict_server.should_exit = True
+    await strict_task
 
     async with httpx2.AsyncClient(
         timeout=15, headers={"Authorization": f"Bearer {token}"}

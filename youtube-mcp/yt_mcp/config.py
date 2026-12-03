@@ -79,6 +79,7 @@ class Settings:
     http_path: str
     bearer_token: str
     on_render: bool
+    allowed_hosts: tuple[str, ...]
 
     @property
     def has_client_credentials(self) -> bool:
@@ -126,4 +127,9 @@ def get_settings() -> Settings:
         http_path=path if path.startswith("/") else f"/{path}",
         bearer_token=_env("YT_MCP_BEARER_TOKEN"),
         on_render=_env("RENDER").lower() == "true",
+        allowed_hosts=tuple(
+            host.strip().lower()
+            for host in _env("YT_MCP_ALLOWED_HOSTS").split(",")
+            if host.strip()
+        ),
     )

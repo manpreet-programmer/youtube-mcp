@@ -18,7 +18,7 @@ from typing import Any
 from .config import get_settings
 from .server import mcp
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 
 def _json_response(status: int, payload: dict[str, Any]) -> tuple[bytes, list]:
@@ -187,12 +187,50 @@ def preflight() -> None:
         print("yt-mcp configuration looks complete.", file=sys.stderr)
 
 
-def run_http(host: str, port: int, path: str, bearer: str) -> None:
+def build_transport_security(allowed_hosts: tuple[str, ...]) -> Any:
+    """DNS-rebinding protection, configured for a public deployment.
+
+    The MCP SDK defaults to allowing only localhost as a Host header, so a
+    deployed service answers every request with `421 Invalid Host header`. On a
+    public endpoint behind a proxy the Host header is not attacker-controlled in
+    a useful way, and the shared secret is what actually guards the endpoint, so
+    protection is off by default. Set YT_MCP_ALLOWED_HOSTS to switch it on with
+    an explicit allow-list.
+    """
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    if not allowed_hosts:
+        return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
+    hosts: list[str] = []
+    for entry in allowed_hosts:
+        clean = entry.split("://", 1)[-1].strip("/").lower()
+        hosts.extend([clean, f"{clean}:*"] if ":" not in clean else [clean])
+
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=["*"],
+    )
+
+
+def build_http_app(
+    path: str, bearer: str, allowed_hosts: tuple[str, ...] = ()
+) -> Any:
+    app = mcp.streamable_http_app(
+        streamable_http_path=path,
+        transport_security=build_transport_security(allowed_hosts),
+    )
+    return HttpGuard(app, token=bearer, mcp_path=path)
+
+
+def run_http(
+    host: str, port: int, path: str, bearer: str, allowed_hosts: tuple[str, ...] = ()
+) -> None:
     import uvicorn
 
-    app = mcp.streamable_http_app(streamable_http_path=path)
     uvicorn.run(
-        HttpGuard(app, token=bearer, mcp_path=path),
+        build_http_app(path, bearer, allowed_hosts),
         host=host,
         port=port,
         log_level="info",
@@ -246,7 +284,13 @@ def main() -> None:
                 f"public endpoint: {external}{args.path}",
                 file=sys.stderr,
             )
-        run_http(args.host, args.port, args.path, settings.bearer_token)
+        run_http(
+            args.host,
+            args.port,
+            args.path,
+            settings.bearer_token,
+            settings.allowed_hosts,
+        )
 
 
 if __name__ == "__main__":
