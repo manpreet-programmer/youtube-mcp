@@ -291,7 +291,39 @@ def main() -> None:
         help="Print the YT_MCP_TOKEN_JSON value to paste into Render's "
         "environment variables, then exit.",
     )
+    parser.add_argument(
+        "--out",
+        metavar="FILE",
+        help="With --print-env, also write the value to FILE. Use this and copy "
+        "from the file, so a wrapped terminal line cannot truncate the paste.",
+    )
+    parser.add_argument(
+        "--verify",
+        metavar="FILE",
+        help="Check that FILE holds a usable token JSON and exit. No network, no "
+        "authorisation. Run this before pasting into a dashboard.",
+    )
     args = parser.parse_args()
+
+    if args.verify:
+        path = Path(args.verify).expanduser()
+        if not path.exists():
+            print(f"FAIL: no such file: {path}", file=sys.stderr)
+            raise SystemExit(2)
+        raw = path.read_text(encoding="utf-8")
+        try:
+            data = parse_token_json(raw)
+        except NotAuthorized as exc:
+            print(f"FAIL: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        print(
+            "OK: usable token JSON.\n"
+            f"  characters: {len(raw.strip())}\n"
+            f"  refresh_token present: yes\n"
+            f"  scopes: {', '.join(data.get('scopes') or []) or '(none listed)'}\n"
+            "Paste the whole line into YT_MCP_TOKEN_JSON."
+        )
+        return
 
     try:
         creds = run_oauth_flow(manual=args.manual, port=args.port)
@@ -304,7 +336,17 @@ def main() -> None:
 
     if args.print_env:
         # Single line, no indentation: this is pasted into a dashboard field.
-        print(json.dumps(json.loads(creds.to_json()), separators=(",", ":")))
+        line = json.dumps(json.loads(creds.to_json()), separators=(",", ":"))
+        print(line)
+        if args.out:
+            target = Path(args.out).expanduser()
+            target.write_text(line + "\n", encoding="utf-8")
+            os.chmod(target, 0o600)
+            print(
+                f"\nWritten to {target} ({len(line)} characters). Open it in a text "
+                "editor, select the whole line, and paste that into Render.",
+                file=sys.stderr,
+            )
         print(
             "\nPaste the line above as the value of YT_MCP_TOKEN_JSON on your host. "
             "Treat it like a password: it grants upload access to this channel.",

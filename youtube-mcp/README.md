@@ -104,6 +104,14 @@ python -m yt_mcp.auth --manual
 It prints a URL. Approve it, then paste back the full `http://localhost:8765/?code=...`
 URL the browser lands on (that page will fail to load — the URL is what matters).
 
+To move the token to another machine or a dashboard field, write it to a file and
+check it first — copying a long line out of a terminal truncates easily:
+
+```bash
+python -m yt_mcp.auth --print-env --out token.txt
+python -m yt_mcp.auth --verify token.txt   # must print: OK: usable token JSON
+```
+
 Check it worked — the token file should exist and contain a `refresh_token`:
 
 ```bash
@@ -320,7 +328,7 @@ DEPLOY-RENDER.md       step-by-step Render deployment guide
 Run the tests:
 
 ```bash
-python tests/smoke.py     # 49 checks: stdio, HTTP, auth headers, path fallback, Host header, token parsing, upload, download
+python tests/smoke.py     # 51 checks: stdio, HTTP, auth headers, path fallback, Host header, token parsing, upload, download
 ```
 
 ## Licence

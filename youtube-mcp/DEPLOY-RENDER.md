@@ -30,9 +30,21 @@ pip install -r requirements.txt
 # a) Authorise your channel; a browser opens
 python -m yt_mcp.auth
 
-# b) Print the token as one line to paste into Render
-python -m yt_mcp.auth --print-env
+# b) Write the token to a file (do not copy from the terminal: a wrapped
+#    line truncates, and a truncated value fails later with a confusing error)
+python -m yt_mcp.auth --print-env --out token.txt
+
+# c) Prove the file is usable before you paste it anywhere
+python -m yt_mcp.auth --verify token.txt
 ```
+
+Step (c) must print `OK: usable token JSON` with a `refresh_token present: yes`
+line. If it prints `FAIL`, the file is wrong and pasting it will only produce
+another error — fix it here first.
+
+Then open `token.txt` in a text editor, select the whole single line, and paste
+that into Render. Do not paste from the terminal: long lines wrap, and copying a
+wrapped line usually truncates it.
 
 You now have:
 
@@ -96,13 +108,13 @@ Then add the same environment variables under **Environment**.
 
 ```bash
 curl https://<your-service>.onrender.com/healthz
-# {"status":"ok","server":"youtube-uploader","version":"1.3.2","auth_required":true,"mcp_path":"/mcp"}
+# {"status":"ok","server":"youtube-uploader","version":"1.3.3","auth_required":true,"mcp_path":"/mcp"}
 ```
 
 Then read the **Logs** tab. On boot you should see:
 
 ```
-yt-mcp 1.3.2 | transport=http | token=/data/token.json | render
+yt-mcp 1.3.3 | transport=http | token=/data/token.json | render
 yt-mcp configuration looks complete.
 yt-mcp listening on http://0.0.0.0:10000/mcp
 public endpoint: https://<your-service>.onrender.com/mcp

@@ -391,6 +391,27 @@ def test_token_parsing() -> None:
         except NotAuthorized as exc:
             check(f"token accepted: {name}", False, str(exc)[:80])
 
+    # The CLI must be able to say "this file is usable" before a paste happens.
+    import subprocess
+
+    good_file = Path("/tmp/yt-mcp-token-good.txt")
+    bad_file = Path("/tmp/yt-mcp-token-bad.txt")
+    good_file.write_text(good + "\n")
+    bad_file.write_text("youtube token goes here, paste it later" + "x" * 200)
+    ok_run = subprocess.run(
+        [sys.executable, "-m", "yt_mcp.auth", "--verify", str(good_file)],
+        capture_output=True, text=True, cwd=str(ROOT),
+    )
+    check("--verify accepts a good file", ok_run.returncode == 0 and "OK:" in ok_run.stdout,
+          (ok_run.stdout + ok_run.stderr)[:100])
+    bad_run = subprocess.run(
+        [sys.executable, "-m", "yt_mcp.auth", "--verify", str(bad_file)],
+        capture_output=True, text=True, cwd=str(ROOT),
+    )
+    check("--verify rejects a placeholder file",
+          bad_run.returncode == 2 and "not valid JSON" in bad_run.stderr,
+          (bad_run.stdout + bad_run.stderr)[:100])
+
     for name, value, needle in [
         ("empty", "", "is empty"),
         ("placeholder", "pending", "not valid JSON"),
