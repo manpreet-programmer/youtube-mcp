@@ -96,13 +96,13 @@ Then add the same environment variables under **Environment**.
 
 ```bash
 curl https://<your-service>.onrender.com/healthz
-# {"status":"ok","server":"youtube-uploader","version":"1.1.0"}
+# {"status":"ok","server":"youtube-uploader","version":"1.2.0","auth_required":true,"mcp_path":"/mcp"}
 ```
 
 Then read the **Logs** tab. On boot you should see:
 
 ```
-yt-mcp 1.1.0 | transport=http | token=/data/token.json | render
+yt-mcp 1.2.0 | transport=http | token=/data/token.json | render
 yt-mcp configuration looks complete.
 yt-mcp listening on http://0.0.0.0:10000/mcp
 public endpoint: https://<your-service>.onrender.com/mcp
@@ -148,6 +148,45 @@ async with httpx2.AsyncClient(headers=HEADERS, timeout=120) as http:
 password.
 
 ---
+
+---
+
+## Troubleshooting: the connector says "no tools available"
+
+The Render **Logs** tab now names the cause. Read the last line that starts with
+`mcp request:`.
+
+| Log line | Meaning | Fix |
+|---|---|---|
+| `POST / -> treated as /mcp` | Your connector URL has no `/mcp` on the end | Works anyway now, but add `/mcp` to be tidy |
+| `POST /mcp -> 401 (auth=none)` | The client sent no key | Paste the key into the connector's auth field |
+| `POST /mcp -> 401 (auth=bearer)` | Key sent, but it does not match | The value in Render and the value in the connector differ, or the redeploy has not finished |
+| `POST /mcp -> 404 (wrong path)` | URL path is something else entirely | Use `https://<svc>.onrender.com/mcp` |
+| `-> ok (auth=x-api-key)` then a client error | Auth fine, problem is elsewhere | Check the next lines for a 500 |
+
+Nothing in the log at all when you press Refresh means the request never left the
+client: wrong URL, or the free instance is asleep (hit `/healthz` first, wait
+~50 s).
+
+**Accepted auth headers** — the server takes the shared secret in any of these,
+so "API key" mode in most clients works without changes:
+
+```
+Authorization: Bearer <token>
+Authorization: Api-Key <token>
+Authorization: <token>
+X-API-Key: <token>
+Api-Key: <token>
+X-Auth-Token: <token>
+```
+
+Query-string keys (`?api_key=`) are deliberately **not** accepted: they leak into
+logs and browser history.
+
+**Quick isolation test.** Set `YT_MCP_BEARER_TOKEN` to an empty string, redeploy,
+and set the connector's authentication to *None*. If the tools appear, the
+problem was the auth header, not the URL. Add the key back once you have
+confirmed the path.
 
 ## Keeping it awake
 

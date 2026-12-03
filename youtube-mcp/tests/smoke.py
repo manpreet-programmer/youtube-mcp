@@ -107,12 +107,50 @@ async def test_http() -> None:
     async with httpx2.AsyncClient(timeout=10) as client:
         health = await client.get("http://127.0.0.1:8931/healthz")
         check("/healthz is 200", health.status_code == 200, health.text[:80])
+        payload = health.json()
+        check("health reports auth_required", payload.get("auth_required") is True, str(payload))
+        check("health reports mcp_path", payload.get("mcp_path") == "/mcp", str(payload))
 
         denied = await client.post(
             "http://127.0.0.1:8931/mcp",
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
         )
         check("no bearer -> 401", denied.status_code == 401, str(denied.status_code))
+        check("401 names the auth scheme",
+              denied.json().get("received_auth") == "none", denied.text[:120])
+
+        # "API key" mode in most clients sends X-API-Key, not Authorization.
+        via_api_key = await client.post(
+            "http://127.0.0.1:8931/mcp",
+            headers={"X-API-Key": token},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        check("X-API-Key accepted (not 401)", via_api_key.status_code != 401,
+              str(via_api_key.status_code))
+
+        via_api_key_scheme = await client.post(
+            "http://127.0.0.1:8931/mcp",
+            headers={"Authorization": f"Api-Key {token}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        check("Authorization: Api-Key accepted", via_api_key_scheme.status_code != 401,
+              str(via_api_key_scheme.status_code))
+
+        wrong = await client.post(
+            "http://127.0.0.1:8931/mcp",
+            headers={"X-API-Key": "wrong"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        check("wrong key -> 401", wrong.status_code == 401, str(wrong.status_code))
+
+        unknown = await client.post(
+            "http://127.0.0.1:8931/nope",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        check("wrong path -> 404 with hint",
+              unknown.status_code == 404 and "/mcp" in unknown.json().get("hint", ""),
+              unknown.text[:120])
 
     async with httpx2.AsyncClient(
         timeout=15, headers={"Authorization": f"Bearer {token}"}
@@ -126,6 +164,19 @@ async def test_http() -> None:
                 tools = await session.list_tools()
                 check("http lists 12 tools", len(tools.tools) == 12,
                       str(len(tools.tools)))
+
+    # A connector URL with no /mcp suffix must still work end to end.
+    async with httpx2.AsyncClient(
+        timeout=15, headers={"Authorization": f"Bearer {token}"}
+    ) as client:
+        async with streamable_http_client(
+            "http://127.0.0.1:8931/", http_client=client
+        ) as (read, write):
+            async with ClientSession(read, write) as session:
+                init = await session.initialize()
+                check("root URL handshake (missing /mcp)", init.server_info.name == "youtube-uploader")
+                tools = await session.list_tools()
+                check("root URL serves 12 tools", len(tools.tools) == 12, str(len(tools.tools)))
 
     server.should_exit = True
     await task

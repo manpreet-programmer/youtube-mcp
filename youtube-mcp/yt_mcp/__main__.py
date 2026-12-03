@@ -18,7 +18,7 @@ from typing import Any
 from .config import get_settings
 from .server import mcp
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 
 def _json_response(status: int, payload: dict[str, Any]) -> tuple[bytes, list]:
@@ -30,16 +30,47 @@ def _json_response(status: int, payload: dict[str, Any]) -> tuple[bytes, list]:
     return body, headers
 
 
+def _extract_token(headers: dict[bytes, bytes]) -> tuple[str, str]:
+    """Find the shared secret wherever a client happens to put it.
+
+    Different apps label "API key" differently. Accepting the common spellings
+    removes a whole class of "connector shows no tools" failures. Never read
+    from the query string: that would leak the secret into logs and referrers.
+    """
+    raw = headers.get(b"authorization", b"").decode("latin-1").strip()
+    if raw:
+        lowered = raw.lower()
+        for prefix in ("bearer ", "api-key ", "apikey ", "token ", "key "):
+            if lowered.startswith(prefix):
+                return raw[len(prefix) :].strip(), prefix.strip().replace(" ", "")
+        return raw, "authorization"
+
+    for name in (b"x-api-key", b"api-key", b"apikey", b"x-auth-token"):
+        value = headers.get(name, b"").decode("latin-1").strip()
+        if value:
+            return value, name.decode()
+
+    return "", "none"
+
+
 class HttpGuard:
-    """Health checks plus an optional shared-secret bearer check.
+    """Health checks, an optional shared-secret check, and a request log.
 
     Pure ASGI so it wraps the MCP app without depending on its internals.
     """
 
-    def __init__(self, app: Any, token: str = "") -> None:
+    def __init__(self, app: Any, token: str = "", mcp_path: str = "/mcp") -> None:
         self.app = app
         self.token = token
-        self.health_paths = {"/", "/healthz", "/health"}
+        self.mcp_path = mcp_path.rstrip("/") or "/mcp"
+        self.health_paths = {"/healthz", "/health"}
+
+    async def _reply(
+        self, send: Any, status: int, payload: dict[str, Any]
+    ) -> None:
+        body, headers = _json_response(status, payload)
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if scope["type"] != "http":
@@ -47,30 +78,80 @@ class HttpGuard:
             return
 
         path = scope.get("path", "")
+        method = scope.get("method", "").upper()
+        headers = {k.lower(): v for k, v in scope.get("headers", [])}
+        user_agent = headers.get(b"user-agent", b"").decode("latin-1")[:60]
+
+        # Health check. Also tells you whether the deployed env var took effect.
         if path in self.health_paths:
-            body, headers = _json_response(
-                200, {"status": "ok", "server": "youtube-uploader", "version": VERSION}
+            await self._reply(
+                send,
+                200,
+                {
+                    "status": "ok",
+                    "server": "youtube-uploader",
+                    "version": VERSION,
+                    "auth_required": bool(self.token),
+                    "mcp_path": self.mcp_path,
+                },
             )
-            await send({"type": "http.response.start", "status": 200, "headers": headers})
-            await send({"type": "http.response.body", "body": body})
+            return
+
+        # A connector URL missing the /mcp suffix sends its POSTs to the root.
+        # Answering that with health JSON looks like "no tools" in the client, so
+        # serve the MCP app instead and say so in the log.
+        accept = headers.get(b"accept", b"").decode("latin-1").lower()
+        is_mcp_at_root = path.rstrip("/") == "" and (
+            method in {"POST", "DELETE"} or "text/event-stream" in accept
+        )
+        if is_mcp_at_root:
+            print(
+                f"mcp request: {method} {path} -> treated as {self.mcp_path} "
+                "(connector URL is missing the path suffix)",
+                file=sys.stderr,
+            )
+            scope = dict(scope)
+            scope["path"] = self.mcp_path
+            scope["raw_path"] = self.mcp_path.encode()
+            path = self.mcp_path
+
+        if path not in (self.mcp_path, self.mcp_path + "/"):
+            print(f"mcp request: {method} {path} -> 404 (wrong path)", file=sys.stderr)
+            await self._reply(
+                send,
+                404,
+                {
+                    "error": "not_found",
+                    "hint": f"The MCP endpoint is {self.mcp_path}. Put that in the "
+                    "connector URL, e.g. https://your-service.onrender.com"
+                    f"{self.mcp_path}",
+                },
+            )
             return
 
         if self.token:
-            headers = {k.lower(): v for k, v in scope.get("headers", [])}
-            sent = headers.get(b"authorization", b"").decode("latin-1")
-            if sent != f"Bearer {self.token}":
-                body, hdrs = _json_response(
+            supplied, scheme = _extract_token(headers)
+            if supplied != self.token:
+                print(
+                    f"mcp request: {method} {path} -> 401 "
+                    f"(auth={scheme}, ua={user_agent!r})",
+                    file=sys.stderr,
+                )
+                await self._reply(
+                    send,
                     401,
                     {
                         "error": "unauthorized",
-                        "hint": "Send Authorization: Bearer <YT_MCP_BEARER_TOKEN>.",
+                        "received_auth": scheme,
+                        "hint": "The server accepts the shared secret as "
+                        "Authorization: Bearer <YT_MCP_BEARER_TOKEN>, "
+                        "X-API-Key: <token>, or Authorization: Api-Key <token>.",
                     },
                 )
-                await send(
-                    {"type": "http.response.start", "status": 401, "headers": hdrs}
-                )
-                await send({"type": "http.response.body", "body": body})
                 return
+            print(
+                f"mcp request: {method} {path} -> ok (auth={scheme})", file=sys.stderr
+            )
 
         await self.app(scope, receive, send)
 
@@ -110,7 +191,12 @@ def run_http(host: str, port: int, path: str, bearer: str) -> None:
     import uvicorn
 
     app = mcp.streamable_http_app(streamable_http_path=path)
-    uvicorn.run(HttpGuard(app, token=bearer), host=host, port=port, log_level="info")
+    uvicorn.run(
+        HttpGuard(app, token=bearer, mcp_path=path),
+        host=host,
+        port=port,
+        log_level="info",
+    )
 
 
 def main() -> None:

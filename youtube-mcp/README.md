@@ -246,6 +246,14 @@ minutes idle** (~1 min to wake), the **disk is ephemeral** so the token must
 come from `YT_MCP_TOKEN_JSON`, and the server binds `0.0.0.0:$PORT`
 automatically.
 
+The shared secret is accepted as `Authorization: Bearer <token>`,
+`Authorization: Api-Key <token>`, a bare `Authorization: <token>`,
+`X-API-Key: <token>` or `X-Auth-Token: <token>`, so a client's "API key" mode
+works as-is. Every request is logged as `mcp request: <METHOD> <path> -> <result>
+(auth=<scheme>)`, which tells you from Render's Logs tab whether the connector
+reached the server and how it sent the key. See
+[DEPLOY-RENDER.md](DEPLOY-RENDER.md#troubleshooting-the-connector-says-no-tools-available).
+
 ## Deploying with Docker
 
 ```bash
@@ -306,7 +314,7 @@ DEPLOY-RENDER.md       step-by-step Render deployment guide
 Run the tests:
 
 ```bash
-python tests/smoke.py     # 23 checks: stdio, HTTP, auth guard, upload retry, URL download
+python tests/smoke.py     # 32 checks: stdio, HTTP, auth headers, path fallback, upload retry, URL download
 ```
 
 ## Licence
