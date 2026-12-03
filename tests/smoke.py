@@ -1,0 +1,265 @@
+"""Smoke tests that do not need YouTube credentials.
+
+Run:  python tests/smoke.py
+
+Checks, in order:
+1. the package imports and registers its tools
+2. a real stdio MCP handshake against `python -m yt_mcp`
+3. a tool call that needs no network (youtube_categories)
+4. a tool call with no token, which must return a readable JSON error
+5. the HTTP transport: /healthz, 401 without a bearer token, and a full
+   streamable-HTTP handshake with the token
+6. the resumable upload loop: chunk progress, retry on 503, final response
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from mcp import ClientSession  # noqa: E402
+from mcp.client.stdio import StdioServerParameters, stdio_client  # noqa: E402
+
+PASS: list[str] = []
+FAIL: list[str] = []
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    if condition:
+        PASS.append(name)
+        print(f"  PASS  {name}")
+    else:
+        FAIL.append(f"{name} {detail}".strip())
+        print(f"  FAIL  {name}  {detail}")
+
+
+def _env(**extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("YT_MCP_")}
+    env["PYTHONPATH"] = str(ROOT)
+    env["YT_MCP_TOKEN_FILE"] = "/tmp/yt-mcp-nonexistent-token.json"
+    env.update(extra)
+    return env
+
+
+async def test_stdio() -> None:
+    print("\n[1] stdio transport")
+    params = StdioServerParameters(
+        command=sys.executable, args=["-m", "yt_mcp"], env=_env(), cwd=str(ROOT)
+    )
+    async with stdio_client(params) as (read, write):
+        async with ClientSession(read, write) as session:
+            init = await session.initialize()
+            check("stdio initialize", init.server_info.name == "youtube-uploader",
+                  str(init.server_info))
+            tools = await session.list_tools()
+            names = {t.name for t in tools.tools}
+            check("stdio lists 12 tools", len(names) == 12, str(sorted(names)))
+            for expected in ("upload_video", "upload_video_from_url",
+                             "get_video_status", "delete_video"):
+                check(f"tool registered: {expected}", expected in names)
+
+            result = await session.call_tool("youtube_categories", {})
+            payload = json.loads(result.content[0].text)
+            check("youtube_categories returns ids",
+                  payload["ok"] and payload["categories"]["27"] == "Education",
+                  str(payload)[:120])
+
+            result = await session.call_tool(
+                "upload_video",
+                {"video_path": "/tmp/does-not-exist.mp4", "title": "t"},
+            )
+            payload = json.loads(result.content[0].text)
+            check("missing file -> readable error",
+                  payload["ok"] is False and "File not found" in payload["error"],
+                  str(payload)[:160])
+
+            result = await session.call_tool("youtube_auth_status", {})
+            payload = json.loads(result.content[0].text)
+            check("no token -> authorized false",
+                  payload["authorized"] is False, str(payload)[:160])
+
+
+async def test_http() -> None:
+    print("\n[2] HTTP transport")
+    import httpx2
+    import uvicorn
+
+    from mcp.client.streamable_http import streamable_http_client
+    from yt_mcp.__main__ import HttpGuard
+    from yt_mcp.server import mcp
+
+    token = "smoke-test-token"
+    app = HttpGuard(mcp.streamable_http_app(streamable_http_path="/mcp"), token=token)
+    config = uvicorn.Config(app, host="127.0.0.1", port=8931, log_level="warning")
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    for _ in range(100):
+        if server.started:
+            break
+        await asyncio.sleep(0.05)
+
+    async with httpx2.AsyncClient(timeout=10) as client:
+        health = await client.get("http://127.0.0.1:8931/healthz")
+        check("/healthz is 200", health.status_code == 200, health.text[:80])
+
+        denied = await client.post(
+            "http://127.0.0.1:8931/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        check("no bearer -> 401", denied.status_code == 401, str(denied.status_code))
+
+    async with httpx2.AsyncClient(
+        timeout=15, headers={"Authorization": f"Bearer {token}"}
+    ) as client:
+        async with streamable_http_client(
+            "http://127.0.0.1:8931/mcp", http_client=client
+        ) as (read, write):
+            async with ClientSession(read, write) as session:
+                init = await session.initialize()
+                check("http initialize", init.server_info.name == "youtube-uploader")
+                tools = await session.list_tools()
+                check("http lists 12 tools", len(tools.tools) == 12,
+                      str(len(tools.tools)))
+
+    server.should_exit = True
+    await task
+
+
+def test_upload_retry() -> None:
+    print("\n[3] resumable upload loop")
+    from googleapiclient.errors import HttpError
+
+    from yt_mcp import youtube as yt
+
+    class FakeProgress:
+        def __init__(self, value: float) -> None:
+            self._value = value
+
+        def progress(self) -> float:
+            return self._value
+
+    class FakeRequest:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def next_chunk(self):
+            self.calls += 1
+            if self.calls == 1:
+                return FakeProgress(0.5), None
+            if self.calls == 2:
+                raise HttpError(Resp(503), b'{"error": {"message": "backend"}}')
+            return None, {"id": "abc123", "snippet": {"title": "t"},
+                          "status": {"privacyStatus": "private"}}
+
+    class Resp:
+        def __init__(self, status: int) -> None:
+            self.status = status
+            self.reason = ""
+
+    class FakeVideos:
+        def __init__(self) -> None:
+            self.request = FakeRequest()
+
+        def insert(self, **kwargs):
+            self.kwargs = kwargs
+            return self.request
+
+    class FakeService:
+        def __init__(self) -> None:
+            self._videos = FakeVideos()
+
+        def videos(self):
+            return self._videos
+
+    fake = FakeService()
+    yt.service = lambda: fake  # type: ignore[assignment]
+    yt._backoff = lambda attempt: None  # type: ignore[assignment]
+
+    tmp = Path("/tmp/yt-mcp-smoke.mp4")
+    tmp.write_bytes(b"\x00" * 2048)
+    result = yt.upload(tmp, title="Smoke test", privacy_status="unlisted")
+    check("upload returns video id", result.get("id") == "abc123", str(result)[:100])
+    check("upload retried after 503", fake._videos.request.calls == 3,
+          f"calls={fake._videos.request.calls}")
+    check("upload sent correct body",
+          fake._videos.kwargs["body"]["status"]["privacyStatus"] == "unlisted",
+          str(fake._videos.kwargs["body"])[:120])
+
+    # Validation guards
+    for kwargs, needle in (
+        ({"privacy_status": "secret"}, "privacy_status must be"),
+        ({"privacy_status": "private", "publish_at": "2026-01-01T00:00:00Z"}, ""),
+        ({"category_id": "999"}, "Unknown category_id"),
+    ):
+        try:
+            yt.upload(tmp, title="x", **kwargs)
+            if needle:
+                check(f"guard {needle}", False, "no error raised")
+        except RuntimeError as exc:
+            check(f"guard: {needle or 'scheduled ok'}", needle in str(exc), str(exc)[:80])
+
+    tmp.unlink(missing_ok=True)
+
+
+def test_download() -> None:
+    """upload_video_from_url downloads to a temp file; check that path works."""
+    print("\n[4] URL download path")
+    import http.server
+    import threading
+
+    from yt_mcp import youtube as yt
+
+    payload = b"\x00\x01fake-mp4-bytes" * 500
+    tmpdir = Path("/tmp/yt-mcp-serve")
+    tmpdir.mkdir(exist_ok=True)
+    (tmpdir / "clip.mp4").write_bytes(payload)
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, directory=str(tmpdir), **kw)
+
+        def log_message(self, *a):
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 8932), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    try:
+        with yt.downloaded("http://127.0.0.1:8932/clip.mp4") as path:
+            check("downloads url to temp file", path.exists(), str(path))
+            check("download keeps bytes intact", path.read_bytes() == payload,
+                  f"{path.stat().st_size} vs {len(payload)}")
+            check("temp file keeps .mp4 suffix", path.suffix == ".mp4", str(path))
+        check("temp file removed after upload", not path.exists(), str(path))
+
+        try:
+            with yt.downloaded("http://127.0.0.1:8932/missing.mp4"):
+                pass
+            check("404 raises", False, "no error")
+        except Exception as exc:
+            check("404 raises a clear error", "404" in str(exc), str(exc)[:80])
+    finally:
+        httpd.shutdown()
+        (tmpdir / "clip.mp4").unlink(missing_ok=True)
+
+
+async def main() -> int:
+    print("yt-mcp smoke tests")
+    await test_stdio()
+    await test_http()
+    test_upload_retry()
+    test_download()
+    print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
+    for failure in FAIL:
+        print("  !", failure)
+    return 1 if FAIL else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

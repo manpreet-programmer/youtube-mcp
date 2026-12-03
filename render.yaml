@@ -1,0 +1,57 @@
+# Render Blueprint for yt-mcp — https://render.com/docs/blueprint-spec
+#
+# Deploy: push this repo to GitHub, then in Render choose
+#   New → Blueprint → pick the repo → Apply.
+# Render reads this file, creates the service, and prompts you for every
+# `sync: false` value (the secrets). Nothing secret belongs in this file.
+#
+# If your repo root contains the yt_mcp/ folder directly (no nesting), delete the
+# `rootDir` line below. If you pushed the zip's folder as-is, keep it.
+
+services:
+  - type: web
+    name: yt-mcp
+    runtime: python
+    plan: free
+    region: singapore        # closest free region to India; also: oregon, frankfurt
+    rootDir: youtube-mcp     # delete this line if yt_mcp/ is at the repo root
+    buildCommand: pip install -r requirements.txt
+    # Render injects PORT (default 10000). The server must listen on it.
+    startCommand: python -m yt_mcp --transport http --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.6"
+
+      # --- Google OAuth client (Console → Credentials → OAuth client ID) ---
+      # On Render there is no file to point at, so use the two values instead of
+      # YT_MCP_CLIENT_SECRETS_FILE. Copy them out of the downloaded JSON.
+      - key: YT_MCP_CLIENT_ID
+        sync: false
+      - key: YT_MCP_CLIENT_SECRET
+        sync: false
+
+      # --- The refresh token: run `python -m yt_mcp.auth --print-env` on your
+      # own machine and paste the single line it prints here. ---
+      - key: YT_MCP_TOKEN_JSON
+        sync: false
+
+      # --- Endpoint ---
+      # For clients that cannot send an Authorization header (ChatGPT
+      # connectors), change this to a long random path, e.g.
+      #   /mcp/8f3c1d9a4b7e2f60a5c3d1e9b4a7c2f8
+      - key: YT_MCP_HTTP_PATH
+        value: /mcp
+
+      # Optional shared secret, checked as `Authorization: Bearer <value>`.
+      # Leave blank if your client cannot send headers. Generate one with:
+      #   openssl rand -hex 32
+      - key: YT_MCP_BEARER_TOKEN
+        sync: false
+
+      # --- Upload defaults ---
+      - key: YT_MCP_DEFAULT_PRIVACY
+        value: private
+      - key: YT_MCP_DEFAULT_CATEGORY_ID
+        value: "22"

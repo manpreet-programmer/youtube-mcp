@@ -1,0 +1,261 @@
+"""Google OAuth 2.0 for YouTube uploads.
+
+Two jobs:
+
+1. ``python -m yt_mcp.auth`` — one-time browser (or manual) consent that writes
+   a token file containing a long-lived refresh token.
+2. ``get_credentials()`` — called by every tool: loads the token, refreshes it
+   when it has expired, and writes the refreshed token back.
+
+Why user OAuth and not a service account: YouTube videos are owned by a
+*channel*, and channels belong to Google accounts. Service accounts have no
+channel, so `videos.insert` fails for them. There is no way around the consent
+screen.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+
+from .config import get_settings
+
+# `youtube` covers upload, read, update, delete, thumbnails and playlists.
+# Ask for the narrowest scope that still does the whole job.
+SCOPES = ["https://www.googleapis.com/auth/youtube"]
+
+TOKEN_URI = "https://oauth2.googleapis.com/token"
+
+
+class NotAuthorized(RuntimeError):
+    """Raised when there is no usable token on disk."""
+
+
+def _client_config() -> dict:
+    """Build an installed-app client config from a JSON file or env vars."""
+    settings = get_settings()
+
+    if settings.client_secrets_file:
+        if not settings.client_secrets_file.exists():
+            raise RuntimeError(
+                f"YT_MCP_CLIENT_SECRETS_FILE points at a missing file: "
+                f"{settings.client_secrets_file}"
+            )
+        data = json.loads(settings.client_secrets_file.read_text(encoding="utf-8"))
+        # Google hands out either {"installed": {...}} or {"web": {...}}.
+        block = data.get("installed") or data.get("web") or data
+        return {"installed": block}
+
+    if settings.has_client_credentials:
+        return {
+            "installed": {
+                "client_id": settings.client_id,
+                "client_secret": settings.client_secret,
+                "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+                "token_uri": TOKEN_URI,
+                "redirect_uris": ["http://localhost"],
+            }
+        }
+
+    raise RuntimeError(
+        "No Google OAuth client configured. Set YT_MCP_CLIENT_SECRETS_FILE to the "
+        "client_secret_*.json you downloaded from Google Cloud, or set "
+        "YT_MCP_CLIENT_ID and YT_MCP_CLIENT_SECRET."
+    )
+
+
+def _save_token_file(creds: Credentials) -> None:
+    settings = get_settings()
+    settings.token_file.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.loads(creds.to_json())
+    tmp = settings.token_file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    tmp.replace(settings.token_file)
+
+
+def get_credentials() -> Credentials:
+    """Return working credentials, refreshing them if needed."""
+    settings = get_settings()
+    creds: Credentials | None = None
+
+    # 1. Token passed inline (handy on hosts with an ephemeral filesystem).
+    if settings.token_json:
+        creds = Credentials.from_authorized_user_info(
+            json.loads(settings.token_json), SCOPES
+        )
+    # 2. Token file written by `python -m yt_mcp.auth`.
+    elif settings.token_file.exists():
+        creds = Credentials.from_authorized_user_file(
+            str(settings.token_file), SCOPES
+        )
+
+    if creds is None:
+        raise NotAuthorized(
+            "No YouTube token found. Run `python -m yt_mcp.auth` once on a machine "
+            "with a browser (or use --manual on a server), then restart the MCP "
+            f"server. Expected token file: {settings.token_file}"
+        )
+
+    if creds.expired and creds.refresh_token:
+        try:
+            creds.refresh(Request())
+        except Exception as exc:  # noqa: BLE001 - surfaced to the user verbatim
+            raise NotAuthorized(
+                "The stored YouTube token could not be refreshed "
+                f"({exc}). Re-run `python -m yt_mcp.auth`."
+            ) from exc
+        # Only persist when the token came from the file, never from env.
+        if not settings.token_json:
+            _save_token_file(creds)
+
+    if not creds.valid:
+        raise NotAuthorized(
+            "The stored YouTube token is invalid or has no refresh token. "
+            "Re-run `python -m yt_mcp.auth` with prompt=consent."
+        )
+
+    return creds
+
+
+def _extract_code(pasted: str) -> str:
+    """Accept a bare code, or the whole redirect URL pasted from the browser."""
+    pasted = pasted.strip()
+    if "code=" in pasted:
+        from urllib.parse import parse_qs, urlparse
+
+        query = parse_qs(urlparse(pasted).query)
+        if "code" in query:
+            return query["code"][0]
+    return pasted
+
+
+def run_oauth_flow(manual: bool = False, port: int = 0) -> Credentials:
+    """Run consent once and store the refresh token."""
+    settings = get_settings()
+    config = _client_config()
+
+    if manual:
+        flow = InstalledAppFlow.from_client_config(
+            config, SCOPES, redirect_uri=settings.oauth_redirect_uri
+        )
+        auth_url, _ = flow.authorization_url(
+            access_type="offline", prompt="consent", include_granted_scopes="true"
+        )
+        print("\n1. Open this URL in any browser and approve access:\n", file=sys.stderr)
+        print(f"\n{auth_url}\n", file=sys.stderr)
+        print(
+            "2. The browser will land on a localhost page that probably fails to "
+            "load. Copy the FULL url from the address bar and paste it below.\n",
+            file=sys.stderr,
+        )
+        pasted = input("Redirect URL (or just the code): ")
+        flow.fetch_token(code=_extract_code(pasted))
+        creds = flow.credentials
+    else:
+        flow = InstalledAppFlow.from_client_config(config, SCOPES)
+        creds = flow.run_local_server(
+            port=port,
+            open_browser=True,
+            authorization_prompt_message="Open this URL to authorise YouTube upload:\n{url}",
+            success_message="Done. You can close this tab and go back to the terminal.",
+        )
+
+    if not creds.refresh_token:
+        raise RuntimeError(
+            "Google did not return a refresh token. Remove the app's access at "
+            "https://myaccount.google.com/permissions and run this again."
+        )
+
+    _save_token_file(creds)
+    print(f"\nToken saved to {settings.token_file}", file=sys.stderr)
+    return creds
+
+
+def token_summary() -> dict:
+    """Non-secret facts about the stored token, for the status tool."""
+    settings = get_settings()
+    info: dict = {
+        "token_file": str(settings.token_file),
+        "token_file_exists": settings.token_file.exists(),
+        "token_from_env": bool(settings.token_json),
+    }
+    try:
+        creds = get_credentials()
+        info["authorized"] = True
+        info["scopes"] = list(creds.scopes or SCOPES)
+        info["expiry"] = creds.expiry.isoformat() if creds.expiry else None
+        info["has_refresh_token"] = bool(creds.refresh_token)
+    except Exception as exc:  # noqa: BLE001
+        info["authorized"] = False
+        info["error"] = str(exc)
+    return info
+
+
+def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="One-time YouTube authorisation for the MCP server."
+    )
+    parser.add_argument(
+        "--manual",
+        action="store_true",
+        help="Print a URL and paste the redirect back (no browser on this machine).",
+    )
+    parser.add_argument(
+        "--port", type=int, default=0, help="Local port for the browser flow."
+    )
+    parser.add_argument(
+        "--print-env",
+        action="store_true",
+        help="Print the YT_MCP_TOKEN_JSON value to paste into Render's "
+        "environment variables, then exit.",
+    )
+    args = parser.parse_args()
+
+    try:
+        creds = run_oauth_flow(manual=args.manual, port=args.port)
+    except RuntimeError as exc:
+        print(f"\nAuthorisation failed: {exc}\n", file=sys.stderr)
+        raise SystemExit(2) from exc
+    except KeyboardInterrupt:
+        print("\nCancelled.", file=sys.stderr)
+        raise SystemExit(130) from None
+
+    if args.print_env:
+        # Single line, no indentation: this is pasted into a dashboard field.
+        print(json.dumps(json.loads(creds.to_json()), separators=(",", ":")))
+        print(
+            "\nPaste the line above as the value of YT_MCP_TOKEN_JSON on your host. "
+            "Treat it like a password: it grants upload access to this channel.",
+            file=sys.stderr,
+        )
+        return
+
+    print(
+        json.dumps(
+            {
+                "authorized": True,
+                "scopes": list(creds.scopes or SCOPES),
+                "token_file": str(get_settings().token_file),
+            },
+            indent=2,
+        )
+    )
+    print(
+        "\nTip: on a server with no persistent disk, copy the token file's contents "
+        "into the YT_MCP_TOKEN_JSON environment variable (or re-run this command "
+        "with --print-env to get a single line to paste).",
+        file=sys.stderr,
+    )
+
+
+if __name__ == "__main__":
+    main()
