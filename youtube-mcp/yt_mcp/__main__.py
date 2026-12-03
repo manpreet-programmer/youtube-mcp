@@ -18,7 +18,9 @@ from typing import Any
 from .config import get_settings
 from .server import mcp
 
-VERSION = "1.3.0"
+from . import __version__
+
+VERSION = __version__
 
 
 def _json_response(status: int, payload: dict[str, Any]) -> tuple[bytes, list]:

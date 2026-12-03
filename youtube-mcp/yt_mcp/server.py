@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from mcp.server.mcpserver import MCPServer
 
+from . import __version__
 from . import youtube as yt
 from .auth import token_summary
 from .config import get_settings
@@ -30,7 +31,7 @@ Typical flow:
 
 mcp = MCPServer(
     name="youtube-uploader",
-    version="1.0.0",
+    version=__version__,
     instructions=INSTRUCTIONS,
 )
 

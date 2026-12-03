@@ -96,13 +96,13 @@ Then add the same environment variables under **Environment**.
 
 ```bash
 curl https://<your-service>.onrender.com/healthz
-# {"status":"ok","server":"youtube-uploader","version":"1.3.0","auth_required":true,"mcp_path":"/mcp"}
+# {"status":"ok","server":"youtube-uploader","version":"1.3.1","auth_required":true,"mcp_path":"/mcp"}
 ```
 
 Then read the **Logs** tab. On boot you should see:
 
 ```
-yt-mcp 1.3.0 | transport=http | token=/data/token.json | render
+yt-mcp 1.3.1 | transport=http | token=/data/token.json | render
 yt-mcp configuration looks complete.
 yt-mcp listening on http://0.0.0.0:10000/mcp
 public endpoint: https://<your-service>.onrender.com/mcp
