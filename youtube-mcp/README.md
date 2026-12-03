@@ -320,7 +320,7 @@ DEPLOY-RENDER.md       step-by-step Render deployment guide
 Run the tests:
 
 ```bash
-python tests/smoke.py     # 36 checks: stdio, HTTP, auth headers, path fallback, Host header, upload, download
+python tests/smoke.py     # 49 checks: stdio, HTTP, auth headers, path fallback, Host header, token parsing, upload, download
 ```
 
 ## Licence

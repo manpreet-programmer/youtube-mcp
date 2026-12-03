@@ -109,6 +109,8 @@ async def test_http() -> None:
         payload = health.json()
         check("health reports auth_required", payload.get("auth_required") is True, str(payload))
         check("health reports mcp_path", payload.get("mcp_path") == "/mcp", str(payload))
+        check("health reports token state", payload.get("youtube_token_valid") is False,
+              str(payload.get("youtube_token_problem"))[:80])
 
         denied = await client.post(
             "http://127.0.0.1:8931/mcp",
@@ -357,12 +359,59 @@ def test_download() -> None:
         (tmpdir / "clip.mp4").unlink(missing_ok=True)
 
 
+def test_token_parsing() -> None:
+    """YT_MCP_TOKEN_JSON is pasted by hand into dashboards; it must be forgiving."""
+    print("\n[5] token JSON parsing")
+    from yt_mcp.auth import NotAuthorized, parse_token_json
+
+    good = json.dumps(
+        {
+            "token": "ya29.x",
+            "refresh_token": "1//r",
+            "client_id": "c.apps.googleusercontent.com",
+            "client_secret": "s",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "scopes": ["https://www.googleapis.com/auth/youtube"],
+        },
+        separators=(",", ":"),
+    )
+
+    for name, value in [
+        ("clean single line", good),
+        ("wrapped in single quotes", f"'{good}'"),
+        ("wrapped in double quotes", f'"{good}"'),
+        ("pasted KEY= prefix", f"YT_MCP_TOKEN_JSON={good}"),
+        ("export prefix", f"export YT_MCP_TOKEN_JSON={good}"),
+        ("BOM and whitespace", "\ufeff  " + good + "  "),
+        ("smart quotes", good.replace('"', "\u201c", 1).replace('"', "\u201d", 1)),
+    ]:
+        try:
+            parsed = parse_token_json(value)
+            check(f"token accepted: {name}", parsed.get("refresh_token") == "1//r")
+        except NotAuthorized as exc:
+            check(f"token accepted: {name}", False, str(exc)[:80])
+
+    for name, value, needle in [
+        ("empty", "", "is empty"),
+        ("placeholder", "pending", "not valid JSON"),
+        ("truncated", good[:40], "not valid JSON"),
+        ("no refresh token", '{"token":"ya29.x"}', "no 'refresh_token'"),
+        ("bare access token", "ya29.fake", "not valid JSON"),
+    ]:
+        try:
+            parse_token_json(value)
+            check(f"token rejected: {name}", False, "no error raised")
+        except NotAuthorized as exc:
+            check(f"token rejected: {name}", needle in str(exc), str(exc)[:80])
+
+
 async def main() -> int:
     print("yt-mcp smoke tests")
     await test_stdio()
     await test_http()
     test_upload_retry()
     test_download()
+    test_token_parsing()
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     for failure in FAIL:
         print("  !", failure)

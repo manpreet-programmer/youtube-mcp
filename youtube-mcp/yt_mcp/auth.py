@@ -80,6 +80,79 @@ def _save_token_file(creds: Credentials) -> None:
     tmp.replace(settings.token_file)
 
 
+SMART_QUOTES = str.maketrans(
+    {"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'", "\u00a0": " "}
+)
+
+
+def parse_token_json(raw: str) -> dict:
+    """Parse YT_MCP_TOKEN_JSON, tolerating the usual copy-paste accidents.
+
+    Pasting a long JSON string into a dashboard field goes wrong in predictable
+    ways: wrapping quotes, a pasted `YT_MCP_TOKEN_JSON=` prefix, a byte-order
+    mark, or smart quotes from a chat app. Fix what is fixable and give a precise
+    message for what is not.
+    """
+    text = raw.strip().lstrip("\ufeff").strip()
+    if not text:
+        raise NotAuthorized(
+            "YT_MCP_TOKEN_JSON is empty. Paste the single line printed by "
+            "`python -m yt_mcp.auth --print-env`."
+        )
+
+    head = text[:40]
+    if head.startswith(("export ", "YT_MCP_TOKEN_JSON")) and "=" in head:
+        text = text.split("=", 1)[1].strip()
+
+    text = text.translate(SMART_QUOTES)
+
+    # One layer of wrapping quotes, e.g. "{\"token\": ...}" pasted from a shell.
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        inner = text[1:-1].strip()
+        if inner.startswith("{"):
+            text = inner
+
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise NotAuthorized(
+            "YT_MCP_TOKEN_JSON is set but is not valid JSON "
+            f"({exc.msg} at character {exc.pos}). "
+            f"It is {len(raw)} characters long, starts with {text[:1]!r}, "
+            f"and contains 'refresh_token': {'refresh_token' in text}. "
+            "It must be the single line printed by "
+            "`python -m yt_mcp.auth --print-env`: it starts with { and ends "
+            "with }. If it is a placeholder such as 'pending', replace it."
+        ) from exc
+
+    if not isinstance(data, dict):
+        raise NotAuthorized(
+            "YT_MCP_TOKEN_JSON parsed as JSON but is not an object; it must be "
+            "the {\"token\": ...} line from --print-env."
+        )
+    if not data.get("refresh_token"):
+        raise NotAuthorized(
+            "YT_MCP_TOKEN_JSON has no 'refresh_token' field, so it cannot be "
+            "refreshed. Re-run `python -m yt_mcp.auth --print-env` and paste the "
+            "whole line."
+        )
+    return data
+
+
+def token_config_status() -> tuple[bool, str | None]:
+    """(usable, problem) without touching the network. Used by /healthz."""
+    settings = get_settings()
+    if settings.token_json:
+        try:
+            parse_token_json(settings.token_json)
+            return True, None
+        except NotAuthorized as exc:
+            return False, str(exc)
+    if settings.token_file.exists():
+        return True, None
+    return False, "no YT_MCP_TOKEN_JSON and no token file"
+
+
 def get_credentials() -> Credentials:
     """Return working credentials, refreshing them if needed."""
     settings = get_settings()
@@ -88,7 +161,7 @@ def get_credentials() -> Credentials:
     # 1. Token passed inline (handy on hosts with an ephemeral filesystem).
     if settings.token_json:
         creds = Credentials.from_authorized_user_info(
-            json.loads(settings.token_json), SCOPES
+            parse_token_json(settings.token_json), SCOPES
         )
     # 2. Token file written by `python -m yt_mcp.auth`.
     elif settings.token_file.exists():

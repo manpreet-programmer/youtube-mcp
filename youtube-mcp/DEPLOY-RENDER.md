@@ -96,13 +96,13 @@ Then add the same environment variables under **Environment**.
 
 ```bash
 curl https://<your-service>.onrender.com/healthz
-# {"status":"ok","server":"youtube-uploader","version":"1.3.1","auth_required":true,"mcp_path":"/mcp"}
+# {"status":"ok","server":"youtube-uploader","version":"1.3.2","auth_required":true,"mcp_path":"/mcp"}
 ```
 
 Then read the **Logs** tab. On boot you should see:
 
 ```
-yt-mcp 1.3.1 | transport=http | token=/data/token.json | render
+yt-mcp 1.3.2 | transport=http | token=/data/token.json | render
 yt-mcp configuration looks complete.
 yt-mcp listening on http://0.0.0.0:10000/mcp
 public endpoint: https://<your-service>.onrender.com/mcp
@@ -163,6 +163,8 @@ The Render **Logs** tab now names the cause. Read the last line that starts with
 | `POST /mcp -> 401 (auth=bearer)` | Key sent, but it does not match | The value in Render and the value in the connector differ, or the redeploy has not finished |
 | `POST /mcp -> 404 (wrong path)` | URL path is something else entirely | Use `https://<svc>.onrender.com/mcp` |
 | `-> ok (auth=x-api-key)` then a client error | Auth fine, problem is elsewhere | Check the next lines for a 500 |
+| `youtube_token_valid: false` in `/healthz` | The token variable is set but unusable; `youtube_token_problem` says why | Re-paste the single line from `python -m yt_mcp.auth --print-env` |
+| `not valid JSON (Expecting value at character 0)` | The value is a placeholder, or the paste lost its first `{` | Paste the whole line, no quotes, no `YT_MCP_TOKEN_JSON=` prefix |
 | `421 Invalid Host header` | You are on v1.2.0 or older: the MCP SDK only allows `localhost` as a Host header | Update to v1.3.0, which disables that check for public deployments |
 
 Nothing in the log at all when you press Refresh means the request never left the
@@ -195,6 +197,13 @@ YT_MCP_ALLOWED_HOSTS=yt-mcp.onrender.com,yt-mcp.example.com
 
 Anything not on that list then gets `421`, which is the correct behaviour if you
 want to reject unexpected hostnames.
+
+**Checking the token without the connector.** `/healthz` now reports
+`youtube_token_valid` (true/false) and `youtube_token_problem` (a one-line
+reason). Open it in a browser after each change — that is faster than a
+round trip through the chat client. The server also tolerates the usual paste
+accidents: surrounding quotes, a pasted `YT_MCP_TOKEN_JSON=` prefix, a
+byte-order mark, and smart quotes.
 
 **Quick isolation test.** Set `YT_MCP_BEARER_TOKEN` to an empty string, redeploy,
 and set the connector's authentication to *None*. If the tools appear, the

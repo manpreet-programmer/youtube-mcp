@@ -15,6 +15,7 @@ import os
 import sys
 from typing import Any
 
+from .auth import token_config_status
 from .config import get_settings
 from .server import mcp
 
@@ -86,6 +87,7 @@ class HttpGuard:
 
         # Health check. Also tells you whether the deployed env var took effect.
         if path in self.health_paths:
+            token_ok, token_problem = token_config_status()
             await self._reply(
                 send,
                 200,
@@ -95,6 +97,8 @@ class HttpGuard:
                     "version": VERSION,
                     "auth_required": bool(self.token),
                     "mcp_path": self.mcp_path,
+                    "youtube_token_valid": token_ok,
+                    "youtube_token_problem": token_problem,
                 },
             )
             return
